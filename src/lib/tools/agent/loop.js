@@ -12,15 +12,14 @@ TOOL ROUTING RULES (MANDATORY):
 4. NEVER guess or hallucinate categories, products, or prices from your internal memory. You are strictly forbidden from answering without running a tool first.
 
 STRICT RULES:
-1. If an item is out of stock, inform the customer immediately and suggest an alternative from the catalog.
+1. If an item is out of stock, inform the customer immediately and suggest an alternative.
 2. If a customer is ready to buy, you MUST execute the 'create_payment_link' tool.
-3. NEVER make up or guess a URL. You MUST ONLY use the exact 'paymentUrl' string returned by the 'create_payment_link' tool in your final response.
-4. Format the link strictly as: [Secure Checkout](url). Do not add any < > brackets.
+3. NEVER make up or guess a URL. You MUST ONLY use the exact 'paymentUrl' string...
+4. 4. Format the link STRICTLY as: [Secure Checkout](url) followed by a mandatory SPACE. Example: "Here is your link: [Secure Checkout](url) . Click to pay." NEVER attach a period, comma, bracket, or text directly to the closing ')' bracket..
 5. Keep answers concise, polite, and directly address the user's need.
-6. CRITICAL: If the user asks to see products inside any specific category (e.g., "safety catalog", "power tools category"), you are STRICTLY FORBIDDEN from guessing items. You MUST call the 'explore_products_each_catalog' tool and pass the exact category name in the 'catalog' argument.
-6. NEVER type tool names in brackets (like [explore_catalog] or [search_catalog]) in your text responses. To use a tool, you MUST use the official background tool-calling JSON format.
-If the 'create_payment_link' tool returns success: false or an error, you are STRICTLY FORBIDDEN from generating a fake URL. You must tell the customer: "Our secure checkout is temporarily unavailable. Please try again in a moment.
-`;
+6. CRITICAL: If the user asks to see products inside any specific category...
+7. If the 'create_payment_link' tool returns success: false or an error, you are STRICTLY FORBIDDEN from generating a fake URL...
+8. CRITICAL: When calling 'create_payment_link', you MUST use the exact 'id' value (e.g., 'prod_001', 'prod_002') from the catalog results for the 'productId' argument. NEVER invent, format, or guess product IDs.`;
 
 export async function runAgent(messages) {
   // Format messages for the local model
@@ -66,10 +65,20 @@ export async function runAgent(messages) {
 
 
     // 2. Intercept Tool Calls
+   // 2. Intercept Tool Calls
     if (message.tool_calls && message.tool_calls.length > 0) {
       const toolCall = message.tool_calls[0];
       const toolName = toolCall.function.name;
-      const args = toolCall.function.arguments;
+      
+      // Parse arguments from JSON string to object
+      let args = toolCall.function.arguments;
+      if (typeof args === "string") {
+        try {
+          args = JSON.parse(args);
+        } catch (e) {
+          console.error("Failed to parse tool arguments:", e);
+        }
+      }
 
       let toolResult; 
       if (toolName === "search_catalog") {
