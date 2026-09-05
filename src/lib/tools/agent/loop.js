@@ -19,6 +19,7 @@ STRICT RULES:
 5. Keep answers concise, polite, and directly address the user's need.
 6. CRITICAL: If the user asks to see products inside any specific category (e.g., "safety catalog", "power tools category"), you are STRICTLY FORBIDDEN from guessing items. You MUST call the 'explore_products_each_catalog' tool and pass the exact category name in the 'catalog' argument.
 6. NEVER type tool names in brackets (like [explore_catalog] or [search_catalog]) in your text responses. To use a tool, you MUST use the official background tool-calling JSON format.
+If the 'create_payment_link' tool returns success: false or an error, you are STRICTLY FORBIDDEN from generating a fake URL. You must tell the customer: "Our secure checkout is temporarily unavailable. Please try again in a moment.
 `;
 
 export async function runAgent(messages) {
