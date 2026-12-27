@@ -1,218 +1,448 @@
-// src/app/page.js
 "use client";
+import { useState, useEffect, useRef } from "react";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Search,
+  Plus,
+  ChevronRight,
+  Terminal,
+  MessageSquareText,
+  LayoutGrid,
+  ReceiptText,
+  X,
+  ShieldCheck,
+  ArrowRight,
+} from "lucide-react";
+import { readChat, ToolTrace } from "@/components/ToolTrace";
+import LoginButton, { LoginOptions } from "@/components/LoginButton";
+import Art from "@/components/Art";
+import { useCheckout, History, Review } from "@/components/Orders";
+import { CATALOG, product, categories, money, search } from "@/data/catalog";
+const initial = {
+  messages: [],
+  ids: [],
+  pin: "",
+  express: false,
+  selected: null,
+  page: 0,
+};
+const prompts = [
+  ["Drill into concrete", "Find a drill for a concrete wall under ₹3000", 0],
+  ["Compare hammers", "Compare claw hammer and rotary hammer", 7],
+  ["Shop safety gear", "Show me Safety Equipment", 14],
+];
+function Card({ p, select }) {
+  return (
+    <article className="box card">
+      <div className="photo">
+        <Art p={p} />
+      </div>
+      <small>{p.category}</small>
+      <h3>{p.name}</h3>
+      <p>{p.description}</p>
+      <small>{p.specs}</small>
+      {!!p.maxDiscountPercent && (
+        <small className="offer">{p.maxDiscountPercent}% off at checkout</small>
+      )}
+      <div className="split">
+        <b>{money(p.pricePaise)}</b>
+        <small>{p.stock ? p.stock + " in stock" : "Out of stock"}</small>
+      </div>
+      <button
+        className="bordered"
+        disabled={!p.stock}
+        onClick={() => select(p.id)}
+      >
+        Review purchase <ArrowRight />
+      </button>
+    </article>
+  );
+}
+function Activity({ logs, close, focus }) {
+  const current = useRef(null);
+  useEffect(() => {
+    current.current?.scrollIntoView({ block: "nearest" });
+  }, [focus]);
 
-import { useState } from "react";
-
+  return (
+    <aside>
+      <div className="split">
+        <h3>Agent Activity</h3>
+        <button onClick={close} aria-label="Close activity">
+          <X />
+        </button>
+      </div>
+      <small>MERCHANT AUDIT TRAIL</small>
+      {!logs.length && (
+        <p>
+          Ask the assistant a question to see tool calls, validated inputs and
+          results here.
+        </p>
+      )}
+      {logs.map((log, i) => (
+        <details key={i} open ref={i === focus ? current : null}>
+          <summary>
+            {i + 1}. {log.tool}
+          </summary>
+          <small>
+            {log.origin ||
+              (log.direct ? "Catalog" : log.local ? "Local search" : "AI")}{" "}
+            ·{" "}
+            {log.pending
+              ? "Running"
+              : (log.ok ? "Success" : "Rejected") + " · " + log.ms + " ms"}
+          </small>
+          <pre>
+            Input {JSON.stringify(log.input, null, 2)}
+            {"\n"}Output {JSON.stringify(log.output, null, 2)}
+          </pre>
+        </details>
+      ))}
+    </aside>
+  );
+}
 export default function ChatDashboard() {
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState([]);
-  const [auditLog, setAuditLog] = useState([]);
-  const [loading, setLoading] = useState(false);
-
-  const sendMessage = async (e) => {
-    e?.preventDefault();
-    if (!input.trim()) return;
-
-    const userMessage = { role: "user", content: input };
-    const newMessages = [...messages, userMessage];
-    setMessages(newMessages);
-    setInput("");
+  const [state, setState] = useState(initial),
+    [ready, setReady] = useState(false),
+    [login, setLogin] = useState(false),
+    [panel, setPanel] = useState(false),
+    [focus, setFocus] = useState(null),
+    [loading, setLoading] = useState(false),
+    [live, setLive] = useState([]),
+    [phase, setPhase] = useState(""),
+    [input, setInput] = useState(""),
+    [filter, setFilter] = useState(""),
+    [query, setQuery] = useState("");
+  const end = useRef(null);
+  const { messages, ids, page, selected, pin, express } = state;
+  const logs = messages
+    .flatMap((m) => m.audit || [])
+    .concat(loading ? live : []);
+  function inspect(entry) {
+    setFocus(logs.indexOf(entry));
+    setPanel(true);
+  }
+  function change(values) {
+    setState((old) => ({ ...old, ...values }));
+  }
+  function go(page) {
+    change({ page, selected: null });
+    setLogin(false);
+  }
+  const checkout = useCheckout(() => go(2));
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("forge"));
+      if (saved) setState(saved);
+    } catch {}
+    setReady(true);
+  }, []);
+  useEffect(() => {
+    if (ready) sessionStorage.setItem("forge", JSON.stringify(state));
+  }, [state, ready]);
+  useEffect(() => {
+    if (loading) end.current?.scrollIntoView({ block: "end" });
+    else
+      end.current?.previousElementSibling?.scrollIntoView({ block: "start" });
+  }, [messages, loading, page, live, phase]);
+  function select(id) {
+    change({
+      selected: id,
+      ids: [id, ...ids.filter((v) => v !== id)].slice(0, 6),
+      attempt: crypto.randomUUID(),
+    });
+  }
+  async function send(value) {
+    if (!value.trim() || loading) return;
+    const next = [...messages, { role: "user", content: value.trim() }].slice(
+      -39,
+    );
+    setLive([]);
+    setPhase("Checking your request…");
     setLoading(true);
-
+    setInput("");
+    change({ messages: next });
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: newMessages }),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
+        },
+        body: JSON.stringify({
+          messages: next
+            .slice(-16)
+            .map(({ role, content }) => ({ role, content })),
+          ids,
+          pin,
+          express,
+        }),
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        setMessages([
-          ...newMessages,
-          { role: "assistant", content: data.content },
-        ]);
-        
-        if (data.audit) {
-          setAuditLog((prev) => [...prev, data.audit]);
+      if (!response.ok) throw Error();
+      const answer = await readChat(response, (event) => {
+        if (event.type === "phase") setPhase(event.label);
+        if (event.type === "start" || event.type === "finish") {
+          setPhase("");
+          setLive((prev) => {
+            const updated = [...prev];
+            updated[event.sequence] = event.log;
+            return updated;
+          });
         }
-      } else {
-        setMessages([
-          ...newMessages,
-          { role: "assistant", content: `Error: ${data.error}` },
-        ]);
-      }
-    } catch (error) {
-      setMessages([
-        ...newMessages,
-        { role: "assistant", content: "Connection error. Ensure the server is running." },
-      ]);
+      });
+      change({
+        messages: [...next, answer],
+        ids: answer.ids.length ? answer.ids : ids,
+        pin: answer.pin,
+        express: answer.express,
+      });
+    } catch {
+      change({
+        messages: [
+          ...next,
+          {
+            role: "assistant",
+            content: "Couldn’t connect. Please retry or browse Products.",
+          },
+        ],
+      });
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleChipClick = (text) => {
-    setInput(text);
-  };
-
+  }
+  const items = search(query).filter((p) => !filter || p.category === filter);
+  const composer = (
+    <form
+      className="composer"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send(input);
+      }}
+    >
+      <textarea
+        aria-label="Ask Hardware Assistant"
+        maxLength={800}
+        placeholder="Ask about tools, prices or delivery…"
+        rows={2}
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            send(input);
+          }
+        }}
+      />
+      <div className="split">
+        <small>English or Hinglish</small>
+        <button
+          className="orange"
+          aria-label="Send"
+          disabled={loading || !input.trim()}
+        >
+          <ArrowUp />
+        </button>
+      </div>
+    </form>
+  );
   return (
-    <div className="flex h-screen bg-gray-50 font-sans overflow-hidden">
-      
-      {/* LEFT PANEL: The Premium Customer Chat Interface */}
-      <div className="w-1/2 flex flex-col border-r border-gray-200 bg-white/50 backdrop-blur-xl relative">
-        
-        {/* Fancy Header */}
-        <div className="p-5 bg-gradient-to-r from-blue-700 to-indigo-600 text-white shadow-md z-10 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-extrabold tracking-tight">Hardware Store Assistant</h1>
-            <p className="text-blue-100 text-sm mt-0.5 opacity-90">Powered by Agentic AI</p>
-          </div>
-          <div className="h-10 w-10 bg-white/20 rounded-full flex items-center justify-center backdrop-blur-sm border border-white/30">
-            🤖
-          </div>
-        </div>
-
-        {/* Chat Area */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] bg-fixed">
-          {messages.length === 0 && (
-            <div className="flex flex-col items-center justify-center h-full text-center mt-10 opacity-70">
-              <div className="text-6xl mb-4">🛒</div>
-              <h2 className="text-xl font-semibold text-gray-700">Ready to assist!</h2>
-              <p className="text-gray-500 mt-2 max-w-sm">Try asking for a specific tool, checking shipping costs, or exploring our catalog.</p>
-            </div>
-          )}
-          
-          {messages.map((msg, idx) => (
-            <div key={idx} className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"} animate-fade-in-up`}>
-              <div
-                className={`max-w-[85%] rounded-2xl p-4 shadow-sm ${
-                  msg.role === "user"
-                    ? "bg-gradient-to-br from-blue-600 to-blue-500 text-white rounded-br-sm shadow-blue-500/20"
-                    : "bg-white border border-gray-100 text-gray-800 rounded-bl-sm shadow-gray-200/50"
-                }`}
+    <>
+      <header>
+        <div className="bar">
+          <button className="logo" onClick={() => go(0)}>
+            <img src="/hardware-assistant.svg" alt="" />
+            Hardware Assistant
+          </button>
+          <nav>
+            {[MessageSquareText, LayoutGrid, ReceiptText].map((Icon, i) => (
+              <button
+                key={i}
+                className={page === i ? "active" : ""}
+                onClick={() => go(i)}
               >
-                {msg.content?.includes("http") ? (
-                  <div dangerouslySetInnerHTML={{
-                    __html: msg.content.replace(/(https?:\/\/[^\s]+)/g, "<a href='$1' target='_blank' class='inline-flex items-center gap-1 px-4 py-2 mt-2 bg-green-50 text-green-700 border border-green-200 rounded-lg hover:bg-green-100 transition-colors font-semibold shadow-sm'>💳 Pay Securely</a>")
-                  }} />
-                ) : (
-                  <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
-                )}
-              </div>
+                <Icon />
+                {["AI Assistant", "Products", "My Transactions"][i]}
+              </button>
+            ))}
+          </nav>
+          <LoginButton login={() => setLogin(true)} />
+        </div>
+      </header>
+      <main>
+        {page === 0 ? (
+          <div className="chat">
+            <div className="toolbar">
+              {!!messages.length && (
+                <button
+                  disabled={loading}
+                  onClick={() => {
+                    setState(initial);
+                    setInput("");
+                  }}
+                >
+                  <Plus />
+                  New chat
+                </button>
+              )}
+              <button
+                className="bordered"
+                onClick={() => {
+                  setFocus(null);
+                  setPanel(!panel);
+                }}
+              >
+                <Terminal />
+                Agent Activity {logs.length || ""}
+                <ChevronRight />
+              </button>
             </div>
-          ))}
-          {loading && (
-             <div className="flex justify-start">
-               <div className="bg-white border border-gray-100 text-gray-500 p-4 rounded-2xl rounded-bl-sm shadow-sm flex items-center gap-2">
-                 <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce"></div>
-                 <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce" style={{ animationDelay: "0.1s" }}></div>
-                 <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce" style={{ animationDelay: "0.2s" }}></div>
-               </div>
-             </div>
-          )}
-        </div>
-
-        {/* Action Chips & Input Box */}
-        <div className="bg-white border-t border-gray-100 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-10">
-          <div className="px-4 py-3 flex gap-2 overflow-x-auto bg-gray-50/50">
-            <button onClick={() => handleChipClick("show me your catalog")} className="bg-white border border-gray-200 hover:border-blue-400 hover:text-blue-600 text-gray-600 text-xs px-4 py-1.5 rounded-full whitespace-nowrap transition-all shadow-sm font-medium">
-              📦 Show Catalog
-            </button>
-            <button onClick={() => handleChipClick("show me products under Power Tools")} className="bg-white border border-gray-200 hover:border-blue-400 hover:text-blue-600 text-gray-600 text-xs px-4 py-1.5 rounded-full whitespace-nowrap transition-all shadow-sm font-medium">
-              ⚡ Power Tools
-            </button>
-            <button onClick={() => handleChipClick("check shipping cost for pincode 360003 weighing 2kg")} className="bg-white border border-gray-200 hover:border-blue-400 hover:text-blue-600 text-gray-600 text-xs px-4 py-1.5 rounded-full whitespace-nowrap transition-all shadow-sm font-medium">
-              🚚 Check Shipping
-            </button>
-          </div>
-          
-          <form onSubmit={sendMessage} className="p-4 flex gap-3 items-center">
-            <input
-              type="text"
-              className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-5 py-3.5 text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 transition-all shadow-inner"
-              placeholder="Type your message..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            <button
-              type="submit"
-              disabled={loading || !input.trim()}
-              className="bg-blue-600 text-white px-6 py-3.5 rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-md hover:shadow-lg flex items-center gap-2"
-            >
-              <span>Send</span>
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-              </svg>
-            </button>
-          </form>
-        </div>
-      </div>
-
-      {/* RIGHT PANEL: Cyperpunk / Fintech Audit Dashboard */}
-      <div className="w-1/2 flex flex-col bg-[#0f172a] text-blue-400 font-mono text-sm relative overflow-hidden">
-        {/* Decorative background glow */}
-        <div className="absolute top-0 right-0 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none"></div>
-        <div className="absolute bottom-0 left-0 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none"></div>
-
-        <div className="p-5 border-b border-slate-800/80 bg-slate-900/50 backdrop-blur-md flex justify-between items-center z-10 relative shadow-md">
-          <h2 className="text-xl font-bold text-white tracking-wide">Merchant Audit Trail</h2>
-          <div className="flex items-center gap-2 bg-emerald-500/10 text-emerald-400 px-3 py-1.5 rounded-md border border-emerald-500/20">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-            </span>
-            <span className="text-xs uppercase tracking-widest font-semibold">Live Agent</span>
-          </div>
-        </div>
-        
-        <div className="flex-1 p-6 overflow-y-auto space-y-6 z-10 relative scrollbar-thin scrollbar-thumb-slate-700 scrollbar-track-transparent">
-          {auditLog.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center opacity-50">
-              <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 text-slate-600 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-              </svg>
-              <p className="text-slate-400 italic text-center">Awaiting AI tool execution...</p>
-            </div>
-          ) : (
-            auditLog.map((log, i) => (
-              <div key={i} className="bg-slate-800/60 backdrop-blur-sm p-5 rounded-xl border border-slate-700/50 shadow-2xl hover:border-slate-600/80 transition-colors">
-                <div className="flex justify-between items-center text-slate-400 mb-4 border-b border-slate-700/50 pb-3">
-                  <div className="flex items-center gap-2">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-                    </svg>
-                    <span className="text-indigo-300 font-bold tracking-wider">TOOL: {log.tool}</span>
+            {!messages.length ? (
+              <section className="welcome">
+                <div className="mark">
+                  <img src="/hardware-assistant.svg" alt="" />
+                </div>
+                <h1>
+                  What are you building<span>?</span>
+                </h1>
+                <p>
+                  Tell me your project and budget. I’ll help you find the right
+                  tools.
+                </p>
+                {composer}
+                <div className="ideas">
+                  {prompts.map(([label, message, index]) => (
+                    <button key={label} onClick={() => send(message)}>
+                      <Art p={CATALOG[index]} />
+                      {label}
+                      <ArrowUpRight />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : (
+              <>
+                <div className="scroll">
+                  <div className="thread">
+                    {messages.map((m, i) => (
+                      <div key={i} className={m.role}>
+                        {m.role === "assistant" && (
+                          <b className="row">
+                            <img src="/hardware-assistant.svg" alt="" />
+                            {m.local
+                              ? "Local catalog search · AI unavailable"
+                              : m.source
+                                ? "Hardware Assistant · " + m.source
+                                : "Hardware Assistant"}
+                          </b>
+                        )}
+                        {m.role === "assistant" && (
+                          <ToolTrace logs={m.audit} open={inspect} />
+                        )}
+                        <div className="copy">{m.content}</div>
+                        {m.compact &&
+                          m.ids?.length === 1 &&
+                          product(m.ids[0])?.stock > 0 && (
+                            <button
+                              className="bordered"
+                              onClick={() => select(m.ids[0])}
+                            >
+                              Review {product(m.ids[0]).name} <ArrowRight />
+                            </button>
+                          )}
+                        {!m.compact && !!m.ids?.length && (
+                          <div className="grid">
+                            {m.ids.map((id) => (
+                              <Card key={id} p={product(id)} select={select} />
+                            ))}
+                          </div>
+                        )}
+                        {m.history && (
+                          <button className="dark" onClick={() => go(2)}>
+                            My Transactions
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {loading && (
+                      <ToolTrace logs={live} phase={phase} open={inspect} />
+                    )}
+                    <div ref={end} />
                   </div>
-                  <span className="bg-slate-900 px-2 py-1 rounded text-xs text-slate-500">{log.executionTimeMs || '142'}ms</span>
                 </div>
-                
-                <div className="mb-4">
-                  <span className="text-slate-500 uppercase text-xs tracking-widest font-semibold flex items-center gap-2 mb-2">
-                    <span className="w-1 h-3 bg-yellow-500/50 rounded-full"></span>
-                    Input Args
-                  </span>
-                  <pre className="text-yellow-200/90 bg-slate-900/50 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap text-xs border border-slate-800">
-                    {JSON.stringify(log.inputArgs || log.args, null, 2)}
-                  </pre>
-                </div>
-                
-                <div>
-                  <span className="text-slate-500 uppercase text-xs tracking-widest font-semibold flex items-center gap-2 mb-2">
-                    <span className={`w-1 h-3 ${log.output?.success !== false ? 'bg-emerald-500/50' : 'bg-red-500/50'} rounded-full`}></span>
-                    Guardrail Output
-                  </span>
-                  <pre className={`p-3 rounded-lg overflow-x-auto whitespace-pre-wrap text-xs border border-slate-800 bg-slate-900/50 ${log.output?.success !== false ? 'text-emerald-300' : 'text-red-400'}`}>
-                    {JSON.stringify(log.output || log.result, null, 2)}
-                  </pre>
-                </div>
-              </div>
-            ))
-          )}
+                <div className="dock">{composer}</div>
+              </>
+            )}
+            <footer>
+              <ShieldCheck /> Razorpay test mode · No real charges
+            </footer>
+          </div>
+        ) : page === 1 ? (
+          <section className="wrap">
+            <h2>Products</h2>
+            <div className="filters">
+              <label className="row">
+                <Search />
+                <input
+                  placeholder="Search tools and accessories"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              <select
+                aria-label="Category"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
+                <option value="">All categories</option>
+                {categories.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <p>
+              {items.length
+                ? items.length + " products"
+                : "No matches. Try another search or category."}
+            </p>
+            <div className="grid">
+              {items.map((p) => (
+                <Card p={p} key={p.id} select={select} />
+              ))}
+            </div>
+          </section>
+        ) : (
+          <History checkout={checkout} />
+        )}
+      </main>
+      {panel && (
+        <div className="overlay" onClick={() => setPanel(false)}>
+          <div onClick={(e) => e.stopPropagation()}>
+            <Activity focus={focus} logs={logs} close={() => setPanel(false)} />
+          </div>
         </div>
-      </div>
-
-    </div>
+      )}
+      {(login || selected) && !checkout.busy && (
+        <div className="overlay center">
+          <section role="dialog" aria-modal="true" className="box login">
+            <button
+              className="close"
+              aria-label="Close"
+              onClick={() => {
+                change({ selected: null });
+                setLogin(false);
+              }}
+            >
+              <X />
+            </button>
+            {selected ? (
+              <Review state={state} change={change} checkout={checkout} />
+            ) : (
+              <LoginOptions />
+            )}
+          </section>
+        </div>
+      )}
+    </>
   );
 }
