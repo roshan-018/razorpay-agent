@@ -23,15 +23,19 @@ export const authOptions = {
     async jwt({ token, account, user }) {
       if (account && user) {
         token.uid = account.provider + ":" + user.id;
-        await (
-          await db()
-        )
-          .collection("users")
-          .updateOne(
-            { _id: token.uid },
-            { $set: { name: user.name, lastLogin: new Date() } },
-            { upsert: true },
-          );
+        try {
+          await (
+            await db()
+          )
+            .collection("users")
+            .updateOne(
+              { _id: token.uid },
+              { $set: { name: user.name, lastLogin: new Date() } },
+              { upsert: true },
+            );
+        } catch (error) {
+          console.error("User persistence unavailable", error?.message);
+        }
       }
       return token;
     },
